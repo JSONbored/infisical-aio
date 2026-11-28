@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
+## v0.167.17-aio.1 - 2026-11-28
+
+### Maintenance
+
+- Update upstream pins for infisical-aio (#88)
+
+- Bump infisical to v0.167.17 (#92)
+
 ## v0.167.14-aio.1 - 2026-11-24
 
 ### Maintenance
