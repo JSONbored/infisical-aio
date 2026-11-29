@@ -24,8 +24,16 @@ def docker_arg(name: str) -> str:
     return match.group(1).strip()
 
 
-def fetch_env_source(version: str) -> str:
-    url = f"https://raw.githubusercontent.com/Infisical/infisical/{version}/backend/src/lib/config/env.ts"
+ENV_SCHEMA_PATH = "backend/src/lib/config/env.ts"
+# The settings an instance admin can also change in the admin console. They left
+# envSchema for this module, so the template has to read both.
+ENV_OVERRIDES_PATH = (
+    "backend/src/domains/platform/instance-config-core/ce/models/env-overrides.ts"
+)
+
+
+def fetch_env_source(version: str, path: str = ENV_SCHEMA_PATH) -> str:
+    url = f"https://raw.githubusercontent.com/Infisical/infisical/{version}/{path}"
     parsed = urlparse(url)
     if parsed.scheme != "https" or parsed.netloc != "raw.githubusercontent.com":
         raise SystemExit(f"Refusing to fetch env schema from unexpected URL: {url}")
@@ -40,10 +48,7 @@ def fetch_env_source(version: str) -> str:
         ) from exc
 
 
-def parse_schema_keys(source: str) -> list[str]:
-    start = source.index("const envSchema = z")
-    end = source.index(".refine(", start)
-    block = source[start:end]
+def _object_keys(block: str) -> list[str]:
     keys: list[str] = []
     for line in block.splitlines():
         match = re.match(r"\s*([A-Z0-9_]+):", line)
@@ -52,12 +57,49 @@ def parse_schema_keys(source: str) -> list[str]:
     return keys
 
 
+def _named_object_block(source: str, name: str) -> str:
+    start = source.index(f"const {name} = z.object({{")
+    return source[start : source.index("\n});", start)]
+
+
+def parse_schema_keys(source: str) -> list[str]:
+    """Keys of envSchema, including schemas it spreads in with `...name.shape`."""
+    start = source.index("const envSchema = z")
+    end = source.index(".refine(", start)
+    keys: list[str] = []
+    for line in source[start:end].splitlines():
+        spread = re.match(r"\s*\.\.\.(\w+)\.shape,", line)
+        if spread:
+            keys.extend(_object_keys(_named_object_block(source, spread.group(1))))
+            continue
+        match = re.match(r"\s*([A-Z0-9_]+):", line)
+        if match:
+            keys.append(match.group(1))
+    return keys
+
+
+def parse_override_fields(source: str) -> dict[str, str]:
+    """The admin console's overridable settings and their upstream descriptions."""
+    start = source.index("const OVERRIDE_GROUPS = {")
+    end = re.compile(r"^}", re.MULTILINE).search(source, start + 1)
+    if end is None:
+        raise SystemExit("OVERRIDE_GROUPS has no closing brace")
+    block = source[start : end.start()]
+    fields: dict[str, str] = {}
+    pattern = r'key: "([A-Z0-9_]+)",\s*description:\s*"((?:[^"\\]|\\.)*)"'
+    for key, description in re.findall(pattern, block):
+        fields[key] = description.replace('\\"', '"')
+    return fields
+
+
 SKIP_KEYS = {
     "HOST",
     "PORT",
     "NODE_ENV",
     "INFISICAL_PLATFORM_VERSION",
     "BCRYPT_SALT_ROUND",
+    # Deprecated alias of DISABLE_POSTGRES_AUDIT_LOG_STORAGE.
+    "DISABLE_AUDIT_LOG_STORAGE",
 }
 MASK_HINTS = ("PASSWORD", "SECRET", "TOKEN", "KEY", "CERT", "DSN")
 BOOL_DEFAULTS = {
@@ -80,6 +122,7 @@ BOOL_DEFAULTS = {
     "DYNAMIC_SECRET_ALLOW_INTERNAL_IP": "false|true",  # nosec B105
     "ENABLE_MSSQL_SECRET_ROTATION_ENCRYPT": "true|false",  # nosec B105
     "MAINTENANCE_MODE": "false|true",  # nosec B105
+    "DISABLE_PUBLIC_SECRET_SHARING": "false|true",  # nosec B105
 }
 MANUAL_KEYS = {
     "SITE_URL",
@@ -128,6 +171,10 @@ def config_name(key: str) -> str:
         or key.startswith("GENERATE_SANITIZED_SCHEMA")
     ):
         return f"[Database] {key}"
+    if key.startswith("OBJECT_STORAGE_"):
+        return f"[Object Storage] {key}"
+    if key == "DISABLE_PUBLIC_SECRET_SHARING":
+        return f"[Network/Security] {key}"
     if key.startswith("ACME_"):
         return f"[ACME] {key}"
     if key.startswith("GATEWAY_") or key.startswith("RELAY_") or key.startswith("PAM_"):
@@ -145,8 +192,24 @@ def config_name(key: str) -> str:
     return f"[Advanced] {key}"
 
 
-def description_for(key: str) -> str:
+# Settings upstream reads straight from process.env, outside any schema.
+EXTRA_KEYS = ("OTEL_SEMCONV_STABILITY_OPT_IN",)
+
+OVERRIDE_NOTE = " Also settable in the admin console, which overrides this value."
+
+
+def description_for(key: str, overrides: dict[str, str] | None = None) -> str:
+    if overrides and key in overrides:
+        return overrides[key] + OVERRIDE_NOTE
     custom = {
+        "OBJECT_STORAGE_S3_BUCKET": "General purpose S3 bucket for Agent Vault session logs (default storage). Requires the region; setting only part of the bucket settings stops Infisical from starting.",
+        "OBJECT_STORAGE_S3_REGION": "AWS region of that bucket, such as us-east-1. Requires the bucket.",
+        "OBJECT_STORAGE_S3_PREFIX": "Folder in the bucket to store files under, such as infisical; no slash at the start or end.",
+        "OBJECT_STORAGE_S3_ACCESS_KEY_ID": "Access key ID of an IAM user that can use the bucket, set together with the secret. Blank uses the AWS SDK's default credential chain.",
+        "OBJECT_STORAGE_S3_SECRET_ACCESS_KEY": "Secret access key for that access key ID.",
+        "SECRET_SCANNING_SCAN_TIMEOUT": "How long one scan may run before it is cancelled and marked failed, as a duration such as 90s, 10m or 2h (upstream default 10m).",
+        "OTEL_SEMCONV_STABILITY_OPT_IN": "Which OpenTelemetry semantic conventions the HTTP metrics follow. Blank applies http, the stable names; http/dup also emits the old names while dashboards move, roughly doubling those metrics.",
+        "SECRET_SCANNING_CLONE_TIMEOUT": "How long cloning a repository may take before the scan is cancelled and marked failed, as a duration (upstream default 10m).",
         "SITE_URL": "Canonical public URL for your instance, including http or https. This should match the real URL users and reverse proxies will use.",
         "ENCRYPTION_KEY": "Optional manual override for the platform encryption key. Leave blank to let the wrapper generate and persist it automatically.",
         "AUTH_SECRET": "Optional manual override for the JWT auth secret. Leave blank to let the wrapper generate and persist it automatically.",  # nosec B105
@@ -164,11 +227,11 @@ def description_for(key: str) -> str:
     return custom.get(key, f"Advanced upstream Infisical environment variable `{key}`.")
 
 
-def render_config(key: str) -> str:
+def render_config(key: str, overrides: dict[str, str] | None = None) -> str:
     default = BOOL_DEFAULTS.get(key, "")
     value = default.split("|", 1)[0] if "|" in default else default
     mask = "true" if any(part in key for part in MASK_HINTS) else "false"
-    description = html.escape(description_for(key), quote=True)
+    description = html.escape(description_for(key, overrides), quote=True)
     return (
         f'  <Config Name="{html.escape(config_name(key), quote=True)}" '
         f'Target="{html.escape(key, quote=True)}" Default="{html.escape(default, quote=True)}" '
@@ -278,12 +341,12 @@ def render_changes() -> str:
 def render_xml() -> str:
     version = docker_arg("UPSTREAM_VERSION")
     env_source = fetch_env_source(version)
-    keys = [
-        key
-        for key in parse_schema_keys(env_source)
-        if key not in SKIP_KEYS and key not in MANUAL_KEYS
-    ]
-    configs = "\n".join(render_config(key) for key in keys)
+    overrides = parse_override_fields(fetch_env_source(version, ENV_OVERRIDES_PATH))
+    keys: list[str] = []
+    for key in [*parse_schema_keys(env_source), *EXTRA_KEYS, *overrides]:
+        if key not in SKIP_KEYS and key not in MANUAL_KEYS and key not in keys:
+            keys.append(key)
+    configs = "\n".join(render_config(key, overrides) for key in keys)
     changes = render_changes()
     return f"""<?xml version="1.0"?>
 <Container version="2">
