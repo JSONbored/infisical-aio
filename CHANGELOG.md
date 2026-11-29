@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## v0.167.17-aio.3 - 2026-11-29
+
+### Features
+
+- Generate every Infisical setting, including admin-overridable ones and split schemas
+
 ## v0.167.17-aio.2 - 2026-11-28
 
 ### Build
