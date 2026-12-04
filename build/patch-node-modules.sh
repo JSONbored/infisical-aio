@@ -64,7 +64,7 @@ update_lockfiles() {
 	local root="$1" name="$2" version="$3" integrity="$4"
 	local lockfile
 	for lockfile in "${root}/package-lock.json" "${root}/node_modules/.package-lock.json"; do
-		[[ -f "${lockfile}" ]] || continue
+		[[ -f ${lockfile} ]] || continue
 		# shellcheck disable=SC2016 # JavaScript template literal, not shell.
 		node -e '
       const fs = require("fs");
@@ -88,12 +88,12 @@ for patch in "${PATCHES[@]}"; do
 		exit 1
 	fi
 	current="$(installed_version "${dir}")"
-	if [[ "${current}" != "${line}"* ]]; then
+	if [[ ${current} != "${line}"* ]]; then
 		echo "patch-node-modules: ${dir} is ${name}@${current}, outside the expected ${line}x line; review this patch" >&2
 		exit 1
 	fi
 	order="$(compare_versions "${current}" "${version}")"
-	if [[ "${order}" != "lt" ]]; then
+	if [[ ${order} != "lt" ]]; then
 		echo "patch-node-modules: ${dir} already at ${name}@${current} (>= ${version}); leaving it"
 		continue
 	fi
@@ -102,7 +102,7 @@ for patch in "${PATCHES[@]}"; do
 	mkdir -p "${stage}/unpacked"
 	tarball="$(cd "${stage}" && npm pack --silent "${name}@${version}")"
 	actual="$(sha512_integrity "${stage}/${tarball}")"
-	if [[ "${actual}" != "${integrity}" ]]; then
+	if [[ ${actual} != "${integrity}" ]]; then
 		echo "patch-node-modules: ${name}@${version} integrity ${actual} does not match the pinned ${integrity}" >&2
 		exit 1
 	fi
@@ -113,12 +113,12 @@ for patch in "${PATCHES[@]}"; do
 	owner="$(stat -c '%u:%g' "${dir}" 2>/dev/null || stat -f '%u:%g' "${dir}")"
 	find "${dir}" -mindepth 1 -maxdepth 1 ! -name node_modules -exec rm -rf {} +
 	cp -a "${stage}/unpacked/." "${dir}/"
-	if [[ "${EUID}" -eq 0 ]]; then
+	if [[ ${EUID} -eq 0 ]]; then
 		chown -R "${owner}" "${dir}"
 	fi
 
 	patched="$(installed_version "${dir}")"
-	if [[ "${patched}" != "${version}" ]]; then
+	if [[ ${patched} != "${version}" ]]; then
 		echo "patch-node-modules: ${dir} reports ${patched} after patching, expected ${version}" >&2
 		exit 1
 	fi
