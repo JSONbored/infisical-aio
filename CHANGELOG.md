@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## v0.167.22-aio.2 - 2026-12-04
+
+### Fixes
+
+- Patch vulnerable Node packages bundled in the upstream image (#103)
+
 ## v0.167.22-aio.1 - 2026-12-04
 
 ### Maintenance
