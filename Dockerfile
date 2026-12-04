@@ -65,6 +65,11 @@ RUN find /etc/cont-init.d -type f -exec chmod +x {} \; && \
     find /etc/services.d -type f -name run -exec chmod +x {} \; && \
     find /usr/local/bin -type f -exec chmod +x {} \;
 
+# Move vulnerable packages bundled in upstream's backend (and npm's own tar) to
+# patched releases on the same line, pinned by npm integrity. See the script.
+RUN --mount=type=bind,source=build/patch-node-modules.sh,target=/tmp/patch-node-modules.sh \
+    bash /tmp/patch-node-modules.sh
+
 VOLUME ["/config", "/data"]
 EXPOSE 8080 8025 9464
 

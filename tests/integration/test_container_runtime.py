@@ -238,3 +238,179 @@ def test_upgrade_decrypts_secret_created_on_published_image() -> None:
             restored = api(port, "GET", query, token=token)["secret"]
             assert restored["id"] == created["secret"]["id"]  # nosec B101
             assert restored["secretValue"] == value  # nosec B101
+
+
+PATCHED_NODE_PACKAGES = {
+    "/backend/node_modules/cross-spawn": "7.1.2",
+    "/backend/node_modules/websocket-driver": "0.8.3",
+    "/backend/node_modules/websocket-extensions": "0.2.0",
+    "/backend/node_modules/ws": "8.23.1",
+    "/backend/node_modules/tar": "7.5.24",
+    "/usr/local/lib/node_modules/npm/node_modules/tar": "7.5.24",
+}
+
+
+def test_bundled_node_packages_are_patched_and_load() -> None:
+    # Versions are floors: a later upstream build may ship newer copies itself.
+    script = """
+const { createRequire } = require("module");
+const fs = require("fs");
+const [floors] = process.argv.slice(1).map(JSON.parse);
+const newer = (a, b) => {
+  const [x, y] = [a, b].map((v) => v.split("-")[0].split(".").map(Number));
+  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i];
+  return true;
+};
+for (const [dir, floor] of Object.entries(floors)) {
+  const { version } = JSON.parse(fs.readFileSync(dir + "/package.json", "utf8"));
+  if (!newer(version, floor)) throw new Error(`${dir} is ${version}, expected >= ${floor}`);
+}
+const dompurify = JSON.parse(
+  fs.readFileSync("/backend/node_modules/dompurify/package.json", "utf8")
+).version;
+if (!newer(dompurify, "3.5.0")) throw new Error(`dompurify is ${dompurify}`);
+const backend = createRequire("/backend/package.json");
+backend("cross-spawn").sync("true");
+new (backend("ws").WebSocketServer)({ noServer: true }).close();
+backend("websocket-driver").client("ws://localhost/");
+backend("faye-websocket");
+const clean = backend("isomorphic-dompurify").sanitize("<img src=x onerror=alert(1)>");
+if (clean.includes("onerror")) throw new Error("dompurify did not sanitize");
+const npmRequire = createRequire("/usr/local/lib/node_modules/npm/package.json");
+for (const tar of [backend("tar"), npmRequire("tar")]) {
+  if (typeof tar.extract !== "function") throw new Error("tar did not load");
+}
+console.log("patched-node-packages-ok");
+"""
+    result = run_command(
+        [
+            "docker",
+            "run",
+            "--rm",
+            "--platform",
+            "linux/amd64",
+            "--network",
+            "none",
+            "--entrypoint",
+            "node",
+            IMAGE_TAG,
+            "-e",
+            script,
+            json.dumps(PATCHED_NODE_PACKAGES),
+        ]
+    )
+    assert "patched-node-packages-ok" in result.stdout  # nosec B101
+    npm = run_command(
+        [
+            "docker",
+            "run",
+            "--rm",
+            "--platform",
+            "linux/amd64",
+            "--network",
+            "none",
+            "--entrypoint",
+            "npm",
+            IMAGE_TAG,
+            "--version",
+        ]
+    )
+    assert npm.stdout.strip()  # nosec B101
+
+
+def api_request(port, method, path, body=None, token=None):
+    headers = {"Content-Type": "application/json", "User-Agent": "aio-runtime-test"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    with closing(HTTPConnection("127.0.0.1", port, timeout=30)) as connection:
+        connection.request(method, path, json.dumps(body) if body else None, headers)
+        response = connection.getresponse()
+        payload = response.read()
+        if response.status != 200:
+            raise AssertionError(
+                f"{method} {path} returned HTTP {response.status}: {payload[:300]!r}"
+            )
+        return json.loads(payload)
+
+
+def test_machine_identity_universal_auth_reads_and_writes_secrets() -> None:
+    # The path the Infisical CLI and agent use: universal-auth client credentials.
+    credentials = {
+        "email": "identity@example.com",
+        "password": secrets.token_urlsafe(32),
+    }
+    with (
+        docker_volume("infisical-identity-config") as config_volume,
+        docker_volume("infisical-identity-data") as data_volume,
+        container(config_volume, data_volume) as (name, port),
+    ):
+        wait_for_http(name, port)
+        bootstrap = api_request(
+            port,
+            "POST",
+            "/api/v1/admin/bootstrap",
+            {**credentials, "organization": "Identity test"},
+        )
+        organization_id = bootstrap["organization"]["id"]
+        session = api_request(port, "POST", "/api/v3/auth/login", credentials)
+        token = api_request(
+            port,
+            "POST",
+            "/api/v3/auth/select-organization",
+            {"organizationId": organization_id},
+            session["accessToken"],
+        )["token"]
+        project = api_request(
+            port, "POST", "/api/v1/projects", {"projectName": "Identity"}, token
+        )["project"]
+        environment = project["environments"][0]["slug"]
+
+        identity = api_request(
+            port,
+            "POST",
+            "/api/v1/identities",
+            {
+                "name": "aio-agent",
+                "organizationId": organization_id,
+                "role": "member",
+            },
+            token,
+        )["identity"]
+        identity_id = identity["id"]
+        client_id = api_request(
+            port,
+            "POST",
+            f"/api/v1/auth/universal-auth/identities/{identity_id}",
+            {},
+            token,
+        )["identityUniversalAuth"]["clientId"]
+        client_secret = api_request(
+            port,
+            "POST",
+            f"/api/v1/auth/universal-auth/identities/{identity_id}/client-secrets",
+            {"description": "runtime test"},
+            token,
+        )["clientSecret"]
+        api_request(
+            port,
+            "POST",
+            f"/api/v1/projects/{project['id']}/identity-memberships/{identity_id}",
+            {"role": "admin"},
+            token,
+        )
+
+        access_token = api_request(
+            port,
+            "POST",
+            "/api/v1/auth/universal-auth/login",
+            {"clientId": client_id, "clientSecret": client_secret},
+        )["accessToken"]
+        value = secrets.token_hex(16)
+        path = "/api/v4/secrets/AIO_IDENTITY_TEST"
+        location = {"projectId": project["id"], "environment": environment}
+        api_request(
+            port, "POST", path, {**location, "secretValue": value}, access_token
+        )
+        query = f"{path}?projectId={project['id']}&environment={environment}"
+        secret = api_request(port, "GET", query, token=access_token)["secret"]
+        assert secret["secretValue"] == value  # nosec B101
