@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## v0.167.22-aio.1 - 2026-12-04
+
+### Maintenance
+
+- Bump infisical to v0.167.22 (#101)
+
 ## v0.167.20-aio.1 - 2026-12-03
 
 ### Maintenance
