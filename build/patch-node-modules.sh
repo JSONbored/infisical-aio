@@ -28,7 +28,7 @@ PATCHES=(
 )
 
 # Tests point this at a fake tree; the image build leaves it empty.
-root_prefix="${PATCH_NODE_MODULES_ROOT:-}"
+root_prefix="${PATCH_NODE_MODULES_ROOT-}"
 
 work="$(mktemp -d)"
 trap 'rm -rf "${work}"' EXIT
