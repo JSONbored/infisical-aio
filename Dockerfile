@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1@sha256:2780b5c3bab67f1f76c781860de469442999ed1a0d7992a5efdf2cffc0e3d769
 # checkov:skip=CKV_DOCKER_3: s6-overlay requires root init so bundled services can prepare state before dropping privileges
-ARG UPSTREAM_VERSION=v0.167.20
-ARG UPSTREAM_IMAGE_DIGEST=sha256:cb1791b1f283664b938e5cc6fb91dc5b4b6a2b986c76b514d66a4043aa915a37
+ARG UPSTREAM_VERSION=v0.167.22
+ARG UPSTREAM_IMAGE_DIGEST=sha256:6a86d448ce1bf49385c8c6726d3ca1eab7834e3858e5b370593ed7330e0ceca6
 ARG MAILPIT_VERSION=v1.34.1
 ARG MAILPIT_IMAGE_DIGEST=sha256:1c0beb8db617aa61841cfcbb166529a6c246f606059038e3b0bf08d609fbfb3d
 FROM jsonbored/aio-base:s6-3.2.3.2@sha256:9de69e8bae1aafc57653274fcc2ae363b0de78c63875c4b1d2dd752f8b759937 AS aio-base
